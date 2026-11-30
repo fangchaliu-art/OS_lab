@@ -2014,7 +2014,566 @@ make grade
 
 ---
 
-## 六、实验总结与收获
+
+## 六、分支任务：双重 GDB 观测系统调用（ecall / sret）
+
+本章节为分支任务，使用「guest GDB 调试 ucore + host GDB 调试 QEMU」的双重 GDB 方案，完整观测一次系统调用从 U 态 `ecall` 触发陷入、进入 S 态内核处理、再由 `sret` 返回 U 态的全过程，并结合 QEMU 源码理解 TCG 指令翻译与陷入处理机制。
+
+
+
+### 6.1 调试思路与被测程序选择
+
+**调试思路：** Lab2 中我们观测地址翻译时，是在「一定会被访问、且第一次访问必定查页表」的必经之路上打条件断点。本次沿用同一思路：用户态所有系统调用最终都封装为 `user/libs/syscall.c` 中的 `syscall()` 函数，该函数在把调用号放入 `a0`、参数放入 `a1~a5` 后，用一条内联汇编 `ecall` 触发陷入；而系统调用处理结束后，内核统一通过 `kern/trap/trapentry.S` 中 `__trapret` 末尾的 `sret` 返回用户态。因此 `ecall` 与 `sret` 就是两条「必经之路」，在它们之前让 ucore 停住，再让 host GDB 在 QEMU 处理这两条指令的关键函数上下断点，即可跟踪 QEMU 模拟硬件的执行。
+
+**被测程序选择：** 选用 `user/yield.c`，原因有三：
+
+1. `yield()` 对应的系统调用号为 `SYS_yield = 10`（见 `libs/unistd.h`），`do_yield()` 只置 `need_resched` 后立即返回，一定会走到 `sret`，能完整观测「进入—返回」闭环。
+2. 不能用 `exit.c`：`do_exit()` 成功时进程直接变为僵尸并被调度离开，**永远不会执行到 `sret`**，无法观测返回路径。
+3. `yield.c` 循环调用 5 次 `yield()`，配合多次 `getpid()`，系统调用触发频繁，便于重复验证。
+
+被测程序的主循环如下（`user/yield.c`）：
+
+```c
+int
+main(void) {
+    int i;
+    cprintf("Hello, I am process %d.\n", getpid());
+    for (i = 0; i < 5; i ++) {
+        yield();
+        cprintf("Back in process %d, iteration %d.\n", getpid(), i);
+    }
+    cprintf("All done in process %d.\n", getpid());
+    cprintf("yield pass.\n");
+    return 0;
+}
+```
+
+系统调用的用户态封装（`user/libs/syscall.c` 第 8–26 行），第 20 行即 `ecall` 指令：
+
+```c
+static inline int
+syscall(int64_t num, uint64_t arg0, uint64_t arg1, uint64_t arg2,
+        uint64_t arg3, uint64_t arg4) {
+    register int64_t a0 asm("a0") = num;
+    register uint64_t a1 asm("a1") = arg0;
+    /* ... a2 ~ a5 同理 ... */
+    asm volatile("ecall"           /* 第 20 行：触发系统调用陷入 */
+                 : "+r"(a0)
+                 : "r"(a1), "r"(a2), "r"(a3), "r"(a4), "r"(a5)
+                 : "memory");
+    return (int)a0;
+}
+```
+
+调用约定：`a0` 既传调用号又是返回值，`a1~a5` 传参数。
+
+---
+
+### 6.2 环境准备
+
+**操作目的：** 确认 RISC-V 工具链、host/guest 两个 GDB、带调试符号的 QEMU 都可用，并放行 ptrace 权限。
+
+**具体操作（WSL 终端）：**
+
+```bash
+cd /mnt/d/OS_CS/OS_lab/lab5/OS_lab/code
+
+# RISC-V 工具链（含 riscv64-unknown-elf-gcc / gdb）
+export PATH=/mnt/d/OS_CS/riscv64-unknown-elf-toolchain-10.2.0-2020.12.8-x86_64-linux-ubuntu14/riscv64-unknown-elf-toolchain-10.2.0-2020.12.8-x86_64-linux-ubuntu14/bin:$PATH
+
+# 确认三件套
+which riscv64-unknown-elf-gcc riscv64-unknown-elf-gdb gdb
+file /home/luoisa/qemu-4.1.1/riscv64-softmmu/qemu-system-riscv64
+
+# 放行 ptrace（否则 host GDB 无法 attach 到 QEMU）
+cat /proc/sys/kernel/yama/ptrace_scope
+echo 0 | sudo tee /proc/sys/kernel/yama/ptrace_scope
+```
+
+
+![图 6-1 环境准备与 QEMU 符号检查](images/gdb_01_env.png)
+
+
+
+---
+
+### 6.3 构建被测程序
+
+**操作目的：** 生成含 `__user_yield` 的 `bin/ucore.img`，并确认用户程序 ELF `obj/__user_yield.out` 存在（后续 `add-symbol-file` 需要它）。
+
+**具体操作：**
+
+```bash
+make build-yield
+ls -l obj/__user_yield.out bin/ucore.img
+readelf -h obj/__user_yield.out | grep Entry
+```
+
+
+![图 6-2 构建被测用户程序 yield](images/gdb_02_build.png)
+
+**分析：** `make build-yield` 重新链接出 `bin/ucore.img`；`Entry point address` 为 `0x800020`（`tools/user.ld` 把用户程序静态链接到该虚拟地址，这是 GDB 自动定位符号的依据）。
+
+---
+
+### 6.4 启动双重 GDB
+
+需要三个终端：
+
+- **终端 A（host GDB）**：直接拉起带符号的 QEMU，并在 QEMU 内部处理陷入/返回的函数上下断点。
+- **终端 B（guest GDB）**：`make gdb`，连 QEMU 的 gdbstub `localhost:1234`，调试 ucore。
+- **终端 C**：专用一行命令 `pkill -INT -x gdb` 中断 host GDB（见下）。
+
+
+#### 6.4.1 终端 A：host GDB 启动 QEMU 并下断点
+
+```bash
+cd /mnt/d/OS_CS/OS_lab/lab5/OS_lab/code
+gdb --args /home/luoisa/qemu-4.1.1/riscv64-softmmu/qemu-system-riscv64 \
+  -machine virt -nographic -bios default \
+  -device loader,file=bin/ucore.img,addr=0x80200000 -s -S
+```
+
+进入 host GDB 后，**先不要下断点**（原因见下），只做基础设置并启动：
+
+```gdb
+set pagination off
+set confirm off
+handle SIGUSR1 nostop noprint
+handle SIGIO nostop noprint
+
+# 先启动，断点等 guest 停到 ecall 后再下（见 6.7）
+run
+```
+
+
+**说明（踩坑修正）：** `riscv_cpu_do_interrupt` 对所有 trap 都会调用（含定时器中断），函数入口断点会被频繁打断；更关键的是入口处 `env` 被 `-O2` 优化掉，`p env->priv` 无法求值（实测）。解决办法是把断点下移到函数体内 `env` 已经被赋值并使用的源码行（断点命令写第 562 行，实际落点是第 564 行），这样既能稳定命中，又能读到完整的陷入状态。命中后若想只看 U 态 ecall，用 `p/x env->scause` 过滤出值为 `0x8` 的那次即可（定时器中断的 `scause` 是 `0x8000000000000005`）。
+
+![图 6-3 早期尝试：在 run 前下函数入口条件断点（env 被优化，最终改用函数体内断点）](images/gdb_03_host_start.png)
+
+> 图 6-3 记录的是早期的一次相反尝试（在 `run` 前下函数入口断点），仅作踩坑对照；实际采用的做法是本节下面的“先 run、等 guest 停到 ecall 后再回 host 下断点”。
+
+
+#### 6.4.2 终端 B：guest GDB 连接并停在内核入口
+
+```bash
+cd /mnt/d/OS_CS/OS_lab/lab5/OS_lab/code
+make gdb        # 内部用 riscv64-unknown-elf-gdb 连 localhost:1234，自动加载 bin/kernel 符号
+```
+
+guest GDB 中：
+
+```gdb
+# 【重要】不要写 break kern_entry！
+# kern_entry 的符号地址是 0xffffffffc0200000（内核高半区虚拟地址），但 QEMU 的 gdbstub
+# 断点按“guest PC == 断点地址”匹配：复位后 CPU 从物理地址 0x80200000 开始执行 kern_entry，
+# satp 是在 kern_entry 内部（entry.S 第 28 行）才打开的；这段代码在物理地址的 TB 中连续执行，
+# PC 一直是 0x80200000+，直到最后 jr 到虚拟地址 kern_init，从未等于 0xffffffffc0200000，
+# 所以按虚拟地址下的断点永远不会命中（实测 continue 后只显示 Continuing.）。
+# 解决：用物理地址 0x80200000 断内核入口（虚拟 0xffffffffc0200000 == 物理 0x80200000）。
+break *0x80200000
+continue
+# 命中（pc=0x80200000）后，建议立刻 delete 1：这个物理断点在 MMU 打开后不可访问，
+# 后续任何会重新插入/校验断点的 continue / si 都可能报 "Cannot insert breakpoint 1:
+# Cannot access memory at address 0x80200000" 并 Command aborted（实测）。
+delete 1
+```
+
+
+
+> **为什么 `break kern_entry` 断不下来（实测根因）：** 见上面的注释。QEMU 的 gdbstub 支持 `Z0` 软件断点包，断点会成功登记为 QEMU 内部的 CPU 断点（按 guest PC 匹配），**并不会**往 guest 内存写 `ebreak`，所以“写内存失败”不是原因；真正原因是复位后的 PC 是物理地址 `0x80200000`，而断点地址是虚拟高半区地址。实测从 `0x80200000` 单步到 `0x80200038`，PC 一直是物理地址，下一步 `jr` 后直接跳到虚拟 `0xffffffffc020004a`（`kern_init`），`kern_entry` 的第一条指令再也不会以 `0xffffffffc0200000` 为 PC 执行。**凡是“MMU 打开前执行”的内核符号，都要用物理地址打断点。**
+
+> **为什么建议 `delete 1`（实测踩坑）：** `break *0x80200000` 是物理地址断点，只在 MMU 开启前有效。MMU 打开后该地址在当前地址空间不可访问；实测 guest 下一次 `si`/`continue` 时 GDB 为重新插入断点会去读 `0x80200000`（remote 日志：`m80200000,40` → `E14`），gdbstub 返回错误，于是报 `Cannot insert breakpoint 1: Cannot access memory at address 0x80200000` 并 `Command aborted`。所以确认连接后立刻删掉它。
+
+![图 6-4 反例：guest GDB 中 break kern_entry 后 continue，一直 Continuing.、断点始终不命中](images/gdb_04_guest_kernentry1.png)
+
+**分析：** guest GDB 停在 `0x0000000080200000`（`pc=0x80200000`），说明 gdbstub 连接正常、内核镜像已加载到 `0x80200000`。**命中并 `delete 1` 之后先不要继续 `continue`**：保持停在这里，依次完成 6.5 的用户符号加载和 6.6 的用户态断点设置，最后在 6.6 里再 `continue` 放行（如果这时就放行，内核会一路启动并跑完用户程序，后面的用户态断点就没机会命中）。
+
+
+---
+
+### 6.5 加载用户程序符号（关键一步）
+
+**现象与原因：** 此时直接给用户程序打断点会失败：
+
+```gdb
+(gdb) break user/libs/syscall.c:20
+No source file named user/libs/syscall.c.
+Make breakpoint pending on future shared library load? (y or [n]) y
+Breakpoint 2 (user/libs/syscall.c:20) pending.
+```
+
+原因是用户程序以「link-in-kernel」方式嵌在 `bin/ucore.img` 中，`make gdb` 默认只加载 `bin/kernel` 的调试信息，用户库 `user/libs/*` 的符号并未加载。需要手动把用户程序 ELF 的符号表加进来。
+
+**具体操作（guest GDB）：**
+
+```gdb
+add-symbol-file obj/__user_yield.out
+# 提示 (y or n)，输入 y，无需手动指定地址（user.ld 已链接到 0x800020，GDB 从 ELF 头读取）
+```
+
+
+符号加载成功的可靠标志是下一步 `break user/libs/syscall.c:20` 能解析出 `Breakpoint 2 at 0x800082 … (4 locations)`（`static inline` 被内联进多个 syscall 包装函数，故有 4 个位置），出现该输出即说明用户符号已加载成功。
+
+![图 6-5 加载用户程序符号并确认可见](images/gdb_05_add_symbol2.png)
+
+
+---
+
+### 6.6 停在用户态 ecall 指令前
+
+**具体操作（guest GDB）：**
+
+```gdb
+break user/libs/syscall.c:20
+continue
+```
+
+命中后确认这就是 `ecall` 并查看参数：
+
+```gdb
+x/6i $pc
+info registers a0 a1 a2 a3 a4 a5
+```
+
+![图 6-6 guest 停在用户态 ecall 指令前](images/gdb_06_ecall_before1.png)
+
+
+
+---
+
+### 6.7 观察 ecall：从 U 态陷入 S 态
+
+此时 guest GDB 停在 `ecall` 前（QEMU 的 vCPU 被 guest 断点停住），但 host GDB 的 inferior（QEMU 进程）仍在运行、命令行处于阻塞状态。要先在 host 侧下好断点并让它处于「可响应」状态。
+
+**操作顺序：**
+
+1. 切到 **终端 C**，执行 **`pkill -INT -x gdb`** 中断 host GDB 的 inferior，拿到 `(gdb)` 提示符（此时 guest 仍停在 ecall，互不影响）；随后回终端 A 操作。
+2. 在 host GDB 下断点（此时命令行可用，断点能真正装上）：
+   ```gdb
+   break cpu_helper.c:562
+   break op_helper.c:80
+   ```
+3. host GDB 执行 `continue`，让 QEMU 进程恢复运行（显示 `Continuing.`）。
+4. 切回 **guest GDB（终端 B）**，执行 `si`，真正执行这一条 `ecall`。
+5. QEMU 模拟硬件处理 ecall，命中 host GDB 在 `cpu_helper.c:562`（S 态委托分支）设的断点，host 停下来。
+   
+![alt text](image.png)
+
+
+#### 6.7.1 host GDB 命中陷入处理函数
+
+host GDB 命中后观察调用栈与进入前的状态：
+
+```gdb
+bt
+p env->priv
+p/x env->pc
+```
+
+
+
+> **过滤定时器中断：** 第 564 行是所有「委托到 S 态」的 trap 的必经之路，定时器中断也会命中（其 `scause = 0x8000000000000005`，最高位为 1 表示异步）。命中后先 `p/x env->scause`，只有值为 `0x8`（同步、U 态 ecall）的那次才是我们要观测的系统调用陷入；其余 `continue` 跳过即可。实测 `yield` 的 ecall 命中时：`priv=0, pc=0x8000aa, sepc=0x8000aa, scause=0x8`。
+
+![图 6-7 host GDB 命中 riscv_cpu_do_interrupt（实际停在第 564 行）](images/gdb_07_host_hit1.png)
+
+**结果分析：** `env->priv == 0`（PRV_U，陷入前是用户态），`env->pc` 指向 ecall 指令地址，`bt` 顶部为 `riscv_cpu_do_interrupt`。**注意实际停的行是第 564 行**（`env->pc = (env->stvec >> 2 << 2) + ...`）：断点命令虽然写的是 `cpu_helper.c:562`，但 `-O2` 下第 562 行没有独立指令（可用 `info line cpu_helper.c:562` 验证，GDB 会把断点落在下一条有代码的行）。此处 `env` 已生效，所有字段都能读，不会再出现 `value has been optimized out`；也正因为停在第 564 行，`scause`/`sepc` 已经被前面的第 561~563 行赋值。
+
+
+
+#### 6.7.2 单步走完陷入处理，观察状态切换
+
+```gdb
+# 注意：停在第 564 行时 mstatus 已被第 556~559 行更新（SPIE/SPP/SIE 已是陷入处理中的值），
+# 它不是“陷入前”的原始值；要看陷入前的 sstatus/SIE，需要在 guest 侧更早的位置记录。
+p/x env->mstatus
+
+# 先保存 env 指针：finish 回到调用者后 env 已不在作用域
+# （实测之后直接 p env 会报 "value has been optimized out" / "No symbol env"）
+set $env = env
+finish          # 执行完 riscv_cpu_do_interrupt 的 S 态分支
+
+# 陷入后（用保存的指针读）
+p $env->priv
+p/x $env->pc
+p/x $env->sepc
+p/x $env->scause
+p/x $env->stvec
+p/x $env->mstatus
+```
+
+**预期结果（核心观察值）：**
+
+| 观察项              | 命中断点时 | 陷入处理完成后          | 含义                                         |
+| ------------------- | ---------- | ----------------------- | -------------------------------------------- |
+| `env->priv`         | 0 (U)      | 1 (S)                   | 特权级 U→S                                   |
+| `env->pc`           | ecall 地址 | `stvec`（`__alltraps`） | 控制流跳转到中断入口                         |
+| `env->sepc`         | ecall 地址 | ecall 指令地址          | 保存返回地址，sret 时恢复                    |
+| `env->scause`       | 8          | 8                       | U 态环境调用（Environment Call from U-mode） |
+| `env->mstatus.SPP`  | 0 (U)      | 0 (U)                   | 记录陷入前特权级                             |
+| `env->mstatus.SPIE` | 1          | 旧 SIE                  | 保存陷入前中断使能                           |
+| `env->mstatus.SIE`  | 0          | 0                       | 陷入后关中断                                 |
+
+> 表中“命中断点时”一列是停在 564 行时读到的值：此时第 561~563 行已经执行，`sepc/scause` 已更新，`mstatus` 的 SPP/SPIE/SIE 也已是陷入处理中的值；表格保留了“处理完成后”的对照，方便和 guest 侧的观察对照。
+
+![图 6-8 ecall 陷入后 CPU 状态（priv/sepc/scause/stvec/mstatus）](images/gdb_08_ecall_after1.png)
+
+
+
+#### 6.7.3 结果解读
+
+QEMU 在 `target/riscv/cpu_helper.c` 的 `riscv_cpu_do_interrupt()` 中完成了 RISC-V 特权架构规定的陷入动作：同步异常按 `medeleg`（定时器等异步中断按 `mideleg`）委托给 S 态处理，置位 `scause = 8`（U 态 ecall，异步中断还会把最高位置 1），把当前 `pc` 存入 `sepc`，更新 `mstatus` 的 `SPP/SPIE/SIE`，然后把 `pc` 设为 `stvec` 指向的 `__alltraps` 并把特权级切换到 S。这正是硬件 `ecall` 在真实 CPU 上的行为，QEMU 用软件精确复现了它。
+
+host GDB `continue` 放行后，guest GDB 会继续执行，进入内核 `trap()` → `syscall()` 分发 → `do_yield()` 的处理路径。
+
+---
+
+### 6.8 沿内核路径停在 sret 前
+
+**操作目的：** 系统调用处理结束后，内核通过 `__trapret` 末尾的 `sret` 返回用户态。让 guest GDB 停在 `sret` 指令执行之前。
+
+**具体操作（guest GDB）：**
+
+```gdb
+break trapentry.S:154
+continue
+```
+
+---
+
+### 6.9 观察 sret：从 S 态返回 U 态
+
+**操作顺序（与 ecall 对称）：**
+
+1. host GDB 已在 6.7 步骤 2 设置 `break op_helper.c:80`（`helper_sret` 内 `env` 可读处），先 `continue` 放行 QEMU。
+2. guest GDB 执行 `si`，真正执行 `sret`。
+3. host GDB 命中 `helper_sret`（停在第 80 行）。
+
+#### 6.9.1 host GDB 命中 helper_sret，记录返回前状态
+
+```gdb
+bt
+p env->priv
+p/x env->sepc
+p/x env->mstatus
+```
+
+![图 6-10 host GDB 命中 helper_sret（返回前状态）](images/gdb_10_sret_hit.png)
+
+**结果分析：** `env->priv == 1`（S 态），`env->sepc` 指向用户态 `ecall` 的下一条指令（系统调用返回地址），`mstatus.SPP = 0`（记录要返回 U 态）、`SPIE` 保存了陷入前的中断使能。
+
+#### 6.9.2 finish 后观察恢复结果
+
+```gdb
+# 同样先保存 env 指针，finish 后 env 已不在作用域
+set $env = env
+finish          # 执行完 helper_sret，返回到 QEMU 生成的代码（code_gen_buffer）
+
+p $env->priv    # 0
+p/x $env->pc    # 注意：此时仍是 sret 的地址（把 helper 返回值写回 pc 的指令还没执行）
+
+si              # 单步执行生成代码里“把返回值写回 pc”的那条指令
+p/x $env->pc    # 0x800020 / 0x8000ae，等于进入 helper 前记录的 sepc
+p/x $env->mstatus
+```
+
+**预期结果（核心观察值）：**
+
+| 观察项         | sret 前   | sret 后     | 含义                                           |
+| -------------- | --------- | ----------- | ---------------------------------------------- |
+| `env->priv`    | 1 (S)     | 0 (U)       | 特权级按 `SPP` 恢复为 U                        |
+| `env->pc`      | sret 地址 | `sepc` 的值 | 需 `finish` 后再 `si` 一步才能看到写回         |
+| `mstatus.SIE`  | 0         | 旧 `SPIE`   | 恢复陷入前的中断使能                           |
+| `mstatus.SPIE` | 1         | 0           | 本机 QEMU 4.1.1 实际清 0（新版 QEMU 改为置 1） |
+| `mstatus.SPP`  | 0 (U)     | 0           | 清零，默认回 U                                 |
+
+> **实测说明：** 在本机 QEMU 4.1.1 上，`finish` 后立刻读 `$env->pc` 仍是 `0xffffffffc0200e78`（sret 指令地址），要再 `si` 一步才变成 `0x800020`；`mstatus` 由 `0x40020` 变为 `0x40002`，即 SIE:0→1、SPIE:1→0、SPP 保持 0。
+
+![图 6-11 sret 执行后 CPU 状态（恢复到 U 态）](images/gdb_11_sret_after.png)
+
+
+#### 6.9.3 结果解读
+
+`helper_sret`（`target/riscv/op_helper.c`）完成了与陷入相反的状态恢复：取 `retpc = env->sepc`，把 `mstatus.SIE` 恢复为 `SPIE` 的旧值、`SPIE` 清 0（本机 QEMU 4.1.1 的实际实现，源码 `op_helper.c` 第 96 行就是 `set_field(mstatus, MSTATUS_SPIE, 0)`；新版 QEMU 已改为置 1）、`SPP` 清零，调用 `riscv_cpu_set_mode` 把特权级恢复为 `SPP` 记录的 U 态，并返回 `retpc` 写入 `cpu_pc`。至此控制流回到用户态 `ecall` 的下一条指令，`a0` 中携带系统调用返回值（`yield` 返回 0），一次 U→S→U 的系统调用闭环完成。
+
+观察结束后清理两个 GDB 的断点，避免后续执行被反复打断：
+
+```gdb
+delete        # 两个 GDB 中都执行
+continue
+```
+
+---
+
+### 6.10 QEMU 源码与 host 观测值对照
+
+host GDB 之所以能直接读到 QEMU 内部的 `env` 状态，是因为 QEMU 采用 **TCG 动态二进制翻译**：guest 指令先被翻译成宿主机器码（TranslationBlock, TB）并缓存执行，`ecall`/`sret` 这类特权指令被翻译成对 helper 函数的调用。本节把 host GDB 在 6.7/6.9 观测到的数值，和 QEMU 源码中对应的位置逐一对照。
+
+#### 6.10.1 ecall 翻译与陷入分发
+
+`trans_privileged.inc.c` 中 `trans_ecall` 只做两件事：生成 `RISCV_EXCP_U_ECALL`（cause=8）异常、`exit_tb()` 结束当前翻译块（因为控制流要跳到陷入入口，不能顺序链接到下一条 guest 指令）。真正设置 `scause`/`sepc`/`priv` 的逻辑在 `cpu_helper.c` 的 `riscv_cpu_do_interrupt` S 态委托分支中：
+
+```c
+// target/riscv/cpu_helper.c:553-569（S 态委托分支）
+if (env->priv <= PRV_S && cause < TARGET_LONG_BITS && ((deleg >> cause) & 1)) {
+    /* handle the trap in S-mode */
+    s = set_field(s, MSTATUS_SPIE, ...);   // ← 保存陷入前的 SIE
+    s = set_field(s, MSTATUS_SPP, env->priv); // ← SPP = 陷入前特权级 (U→0)
+    s = set_field(s, MSTATUS_SIE, 0);       // ← 关中断
+    env->mstatus = s;
+    env->scause  = cause | (async << 63);  // ← scause = 8
+    env->sepc    = env->pc;                // ← sepc = 0x8000aa (与 6.7 观测一致)
+    env->pc      = (env->stvec >> 2 << 2); // ← pc = stvec/__alltraps (与 6.7 观测一致)
+    riscv_cpu_set_mode(env, PRV_S);        // ← priv = 1 (与 6.7 观测一致)
+}
+```
+
+源码与 6.7 节 host GDB 观测值一一对应：`scause=0x8`、`sepc=0x8000aa`、`pc=stvec`、`priv` 从 0 变 1、`mstatus.SPP=0`（陷入前是 U）。
+
+![图 6-12 QEMU 源码 trans_ecall](images/gdb_12_src_trans_ecall.png)
+![图 6-15 QEMU 源码 riscv_cpu_do_interrupt S 态分支](images/gdb_15_src_do_interrupt.png)
+
+#### 6.10.2 sret 翻译与返回
+
+`trans_privileged.inc.c` 中 `trans_sret` 把 `sret` 翻译成对 `helper_sret` 的调用并结束 TB。`helper_sret` 在 `op_helper.c` 中执行恢复逻辑：
+
+```c
+// target/riscv/op_helper.c:74-96（helper_sret 核心逻辑）
+target_ulong helper_sret(CPURISCVState *env, target_ulong cpu_pc_deb) {
+    // ... 特权级/地址合法性检查 ...
+    target_ulong retpc = env->sepc;                       // ← retpc = 0x8000ae (与 6.9 观测一致)
+    target_ulong mstatus = env->mstatus;
+    target_ulong prev_priv = get_field(mstatus, MSTATUS_SPP);  // ← prev_priv = 0 (SPP=U)
+    mstatus = set_field(mstatus, MSTATUS_SIE, get_field(mstatus, MSTATUS_SPIE)); // ← SIE ← SPIE
+    mstatus = set_field(mstatus, MSTATUS_SPIE, 0);        // ← SPIE 清 0 (与 6.9 观测一致)
+    mstatus = set_field(mstatus, MSTATUS_SPP, PRV_U);     // ← SPP ← U
+    riscv_cpu_set_mode(env, prev_priv);                   // ← priv = 0 (与 6.9 观测一致)
+    env->mstatus = mstatus;
+    return retpc;  // 写回 cpu_pc = sepc
+}
+```
+
+源码与 6.9 节 host GDB 观测值一一对应：`priv` 从 1 变 0（回到 U）、`SIE ← SPIE` 后 SIE=1、`SPIE` 清 0、`pc` 变成 `sepc=0x8000ae`。
+
+![图 6-13 QEMU 源码 trans_sret](images/gdb_13_src_trans_sret.png)
+![图 6-14 QEMU 源码 helper_sret](images/gdb_14_src_helper_sret.png)
+
+#### 6.10.3 TCG 机制小结
+
+- host GDB 命中的是 `riscv_cpu_do_interrupt` 和 `helper_sret` 这些 C 函数，因为 `ecall`/`sret` 被 TCG 翻译成对它们的调用
+- guest 断点由 gdbstub 实现为 QEMU 内部的 CPU breakpoint，**不往 guest 内存写 `ebreak`**——因此物理地址断点在 MMU 未开时也能命中
+- `kern_entry` 必须用物理地址 `break *0x80200000` 而不是 `break kern_entry`，正是因为 TCG 翻译时 satp 尚未切换、整段内核入口代码被连续翻译在物理地址 TB 中，PC 不会跳到虚拟地址
+
+### 6.11 调试观察记录表
+
+以下数值来自本次调试的**真实观测**（ecall 观测点 `cpu_helper.c:564`、sret 观测点 `op_helper.c:80`，对应截图 6-7/6-8/6-10/6-11）。本次观测的是一次 `getpid` 系统调用（a0=18），而非 `yield`，不影响 U→S→U 的闭环分析。
+
+| 观察点         | 寄存器 / 变量     | ecall 前（guest 断点） | ecall 后（host finish）                    | sret 前（host 断点）              | sret 后（host finish+si）        |
+| -------------- | ----------------- | ---------------------- | ------------------------------------------ | --------------------------------- | -------------------------------- |
+| 特权级         | `env->priv`       | 0 (U)                  | 1 (S)                                      | 1 (S)                             | 0 (U)                            |
+| 程序计数器     | `env->pc` / `$pc` | 0x8000aa（ecall 指令） | `0xffffffffc0200da8`（= stvec/__alltraps） | `0xffffffffc0200e78`（sret 地址） | 0x8000ae（= sepc，ecall 下一条） |
+| 系统调用号     | `$a0`             | 18 (SYS_getpid)        | —                                          | —                                 | —                                |
+| 异常原因       | `env->scause`     | —                      | 8 (U_ECALL)                                | —                                 | —                                |
+| 返回地址       | `env->sepc`       | —                      | 0x8000aa                                   | 0x8000ae                          | —                                |
+| 中断使能       | `mstatus.SIE`     | —                      | 0                                          | 0                                 | 1（恢复旧 SPIE）                 |
+| SPIE           | `mstatus.SPIE`    | —                      | 1                                          | 1                                 | 0（清 0）                        |
+| 前特权级       | `mstatus.SPP`     | —                      | 0 (U)                                      | 0 (U)                             | 0                                |
+| mstatus 原始值 | `env->mstatus`    | —                      | 0x40020                                    | 0x40020                           | 0x40002                          |
+
+> **观测方法说明：**
+> - "ecall 后"列：host 命中 `cpu_helper.c:564` 后，先 `set $env = env` 保存指针，再 `finish`，之后读 `$env->xxx`（直接 `p env` 会被 -O2 优化报 `No symbol env`）。
+> - "sret 后"列：host 命中 `op_helper.c:80` 后，同样先 `set $env = env`，`finish` 后 `$env->pc` 仍是 sret 地址（TCG 生成的代码还没写回），需再 `si` 一步才变 `sepc` 值。
+> - stvec 值 `0xffffffffc0200da8` 对应 ucore 的 `__alltraps` 入口（`kern/trap/trapentry.S`），与 host 观测到的 `pc` 一致。
+
+下面是用 GDB 断点命令（`commands` + `silent` + `printf` + `continue`）一次性捕获到的 **实测 host GDB 输出节选**（断点在 `cpu_helper.c:562`（实际落在 564 行）和 `op_helper.c:80`）：
+
+```
+[SRET-OUT] priv=1 pc=0xffffffffc0200e78 sepc=0xffffffffc02041e6 scause=0x0             ← 启动早期内核内部的 sret（S→S，并非返回用户）
+……（省略启动阶段若干内核内部 sret / 定时器 trap）……
+[SRET-OUT] priv=1 pc=0xffffffffc0200e78 sepc=0x800020 scause=0x8000000000000005        ← ★ 第一次返回用户态：sepc=用户入口 0x800020
+[ECALL-IN] priv=0 pc=0x8000aa sepc=0x8000aa scause=0x8                                ← ★ getpid：U 态 ecall，cause=8
+[SRET-OUT] priv=1 pc=0xffffffffc0200e78 sepc=0x8000ae scause=0x8                      ← ★ sret 返回：回到 ecall 下一条 0x8000ae
+[ECALL-IN] priv=0 pc=0x8000be sepc=0x8000be scause=0x8                                ← cprintf 里的 sys_putc（不是 yield）
+……
+[ECALL-IN] priv=0 pc=0x800096 sepc=0x800096 scause=0x8                                ← ★ yield() 的 ecall
+[SRET-OUT] priv=1 pc=0xffffffffc0200e78 sepc=0x80009a scause=0x8                      ← ★ 返回 0x80009a
+[ECALL-IN] priv=0 pc=0x8000aa sepc=0x8000aa scause=0x8                                ← cprintf 里的 getpid
+[SRET-OUT] priv=1 pc=0xffffffffc0200e78 sepc=0x8000ae scause=0x8
+```
+
+> QEMU 串口输出（`Hello, I am...` 等字符）与 GDB 输出混在同一终端，上面已去掉串口字符；`[SRET-OUT]` 行的 `scause` 是上一次 trap 的残留值，不是 sret 自己产生的。`[ECALL-IN]` 标签包含了所有委托到 S 态的 trap，因此定时器中断也会以 `scause=0x8000000000000005` 出现。
+
+可见：命中断点时 `priv` 仍为 0（U），处理完成后 `$env->priv` 变 1（S）；`sepc` 锁定在 ecall 地址、`scause=8`；返回时 `$env->priv` 由 1→0，`$env->pc` 变为 `sepc` 指向的 ecall 下一条指令。一次完整的 U→S→U 闭环成立。
+
+---
+
+### 6.12 调试中的问题与解决（含大模型协作记录）
+
+**问题 1：`No source file named user/libs/syscall.c`，断点变 pending。**
+
+- 情景：`make gdb` 后直接 `break user/libs/syscall.c:20`，GDB 提示找不到源文件并询问是否设为 pending。
+- 思路：怀疑用户程序的调试信息没被加载。询问大模型「内核是如何加载用户程序的，调试内核上运行的用户程序是否需要加载用户符号表，为什么 make debug/make gdb 只加载了内核符号」。
+- 模型结论与验证：Lab5 采用 link-in-kernel，`make gdb` 只加载 `bin/kernel`；用户程序 ELF 在 `obj/__user_xxx.out`，需手动 `add-symbol-file`。执行后符号可见，断点能命中，问题解决。
+
+**问题 2：host GDB 按函数名断点提示无符号。**
+
+- 情景：`break riscv_cpu_do_interrupt` 报 `Function not defined`。
+- 排查：用 `file /opt/qemu-4.1.1/bin/qemu-system-riscv64` 发现该二进制是 `stripped`。
+- 解决：改用源码构建的 `/home/luoisa/qemu-4.1.1/riscv64-softmmu/qemu-system-riscv64`（`with debug_info, not stripped`），断点可正常命中。
+
+**问题 3：host GDB 无法 attach 到 QEMU（`ptrace: Operation not permitted`）。**
+
+- 解决：`echo 0 | sudo tee /proc/sys/kernel/yama/ptrace_scope`，或用 host GDB 直接以子进程方式启动 QEMU（方式 A，推荐），天然允许 ptrace。
+
+**问题 4：`p env` 在 `riscv_cpu_do_interrupt` 函数入口处报 `value has been optimized out`。**
+
+- 情景：在 `riscv_cpu_do_interrupt` 函数入口（`cpu_helper.c:504`）想用 `p env->priv` 看状态，结果 `print` 报 `value has been optimized out`；若条件表达式里引用 `env` 也会遇到同样问题。
+- 根因：QEMU 以 `-O2` 编译，函数入口处局部变量 `env` 还没有被使用，被优化掉，DWARF 里没有位置信息。`cs` 作为形参仍可读（实测 `break riscv_cpu_do_interrupt if cs->exception_index == 8` 能正常命中、条件可求值），但 `p env->priv` 失败。
+- 解决：把断点下移到函数体内 `env` 已经被赋值并使用的源码行——`break cpu_helper.c:562`。实测该行在 `-O2` 下没有独立指令，GDB 实际落在第 564 行（`env->pc = ...`）；此处 `env` 完全可读，定时器中断也会经过这里，命中后用 `p/x env->scause` 过滤出 `0x8`（U 态 ecall）的那次即可，不需要条件断点。
+
+**问题 5：两个 GDB 互相「卡住」不知谁在驱动。**
+
+- 排查与理解：QEMU 是单线程主循环（TCG 模式），任一 GDB 停住 QEMU，两个 GDB 看到的是同一个停止状态。规律是「谁执行 `continue`/`si`，谁就在驱动 QEMU」。先确认哪一方显示 `Continuing`，由持有控制权的一方推进。
+- 经验：观察 ecall 时，在 guest GDB 中 `si` 执行 ecall，host GDB 才会命中；观察 sret 同理。若 host GDB 迟迟不回提示符，从终端 C 执行 `pkill -INT -x gdb` 中断 QEMU 主循环检查断点。
+
+**问题 6：`break kern_entry` 后 `continue` 一直显示 `Continuing.`，断点始终不命中。**
+
+- 情景：guest GDB 连上来后下 `break kern_entry`（解析到虚拟地址 `0xffffffffc0200000`，`kern/init/entry.S` 第 10 行），`continue` 后内核一路跑到用户态 `yield pass` 都不会停（截图见图 6-4）。
+- 根因（实测修正）：QEMU 的 gdbstub 支持 `Z0` 软件断点包，断点会成功登记为 QEMU 内部的 CPU 断点（按 guest PC 匹配），**并不会**往 guest 内存写 `ebreak`，所以“软件断点写内存失败”不是原因。真正原因是断点按 guest PC 匹配：复位后 CPU 从物理地址 `0x80200000` 开始执行 `kern_entry`，`satp` 在 `kern_entry` 内部（`entry.S` 第 28 行）才打开，这段代码在物理地址的 TB 中连续执行，PC 直到 `jr kern_init` 前都停在 `0x80200000+`，从未等于虚拟地址 `0xffffffffc0200000`。
+- 验证：用物理地址 `break *0x80200000` 能立即命中，`pc=0x80200000`；单步可见 PC 依次为 `0x80200004/08/…/0x80200038`，随后 `jr` 跳到虚拟 `0xffffffffc020004a`（`kern_init`），`kern_entry` 的第一条指令再也不会以虚拟地址为 PC 执行。
+- 解决：连接确认阶段改用物理地址 `break *0x80200000`；命中确认连接正常后**立即 `delete 1` 删掉该物理断点**（见问题 7），再把精确停住的任务交给 MMU 开启后的断点（`user/libs/syscall.c:20`、`trapentry.S:154` 等，这些虚拟地址断点都能正常命中）。
+- 协作记录：询问大模型「为什么 break kern_entry 不命中，是不是和 MMU 地址空间有关」，模型最初给出“软件断点要改内存、页表未开写不进去”的解释；实测 remote 日志发现 gdbstub 实际用 `Z0` 包接受了断点，进一步单步观察 PC 序列后，定位到真正原因是 PC 仍是物理地址而非断点地址（见 6.10.4 的 TCG 解释）。
+
+**问题 7：guest 执行 `si`/`continue` 时报 `Cannot insert breakpoint 1: Cannot access memory at address 0x80200000`，随后 `Command aborted`，走不下去。**
+
+- 情景：`break *0x80200000` 命中后没有删，等 guest 停在用户态 ecall 处想 `si` 单步，gdb 报错 `Cannot insert breakpoint 1 ... Command aborted`，`si` 被中止，QEMU 不动。
+- 根因：`break *0x80200000` 是**物理地址**断点，只在 MMU 开启前可访问。内核开启页表后，当前地址空间里 `0x80200000` 不可访问；gdb 每次恢复执行前都要重新插入/校验断点，会访问该地址（实测 remote 日志：`m80200000,40` → `E14`），访问失败就中止整条命令。
+- 解决：`break *0x80200000` 命中、确认连接正常后，立刻 `delete 1` 删除它。之后所有 `continue`/`si` 不再受影响。
+- 验证：用自动化脚本同时操控 host/guest 两个 GDB，精确复现手动流程——未 `delete 1` 时 `si` 必然报 `Command aborted`；加上 `delete 1` 后 ecall 陷入与 sret 返回的 env 观测全部成功（`priv=0→scause=8→sepc=0x8000aa`，sret 时 `priv=1→sepc=0x8000ae`）。
+
+**问题 8：host GDB 里下的断点不生效，`si` 后 host 不停。**
+
+- 情景：在 host GDB 敲了 `break cpu_helper.c:562`，但 guest `si` 执行 ecall 后 host 没有命中。
+- 根因：`run` 之后 host 的 inferior（QEMU 进程）在运行，host GDB 不读命令行，此时终端输入会被送给 QEMU 的串口 stdio（guest 的 stdin），`break` 命令根本没到 GDB（断点没装上）。
+- 解决：先从终端 C 执行 `pkill -INT -x gdb` 中断 inferior、拿到 host 的 `(gdb)` 提示符，再 `break cpu_helper.c:562` / `break op_helper.c:80`，确认出现 `Breakpoint N at 0x...` 后再 `continue`，然后回 guest 执行 `si`。
+
+**问题 9：终端 C 执行 `pkill -INT -x gdb` 后，host GDB 直接退出回到 shell，没有停在 `(gdb)` 提示符。**
+
+- 情景：在终端 C 执行中断命令后，终端 A 没有出现 `(gdb)`，而是直接回到了 shell 提示符（host GDB 进程结束了）。
+- 根因（实测）：信号本身是可靠的——给运行中的 host GDB 发 `SIGINT`，正常行为是中断 inferior 并回到 `(gdb)`。用真实伪终端（pty）验证了三种场景都稳定回到提示符且可继续接受命令：①inferior 运行中、②guest GDB 已连接并在运行、③GDB 空闲在提示符（此时只打印 `Quit`，也不退出）。出现直接退出，几乎都是上一次失败尝试留下的**残留进程把状态搞乱了**——例如 `make gdb` 拉起的 `riscv64-unknown-elf-gdb` 还挂着、但它连接的 QEMU 已经死了，或有多个 gdb/qemu 实例并存导致端口/状态冲突。
+- 解决：先把残留的调试进程全部清掉，再从头开始。在任意终端执行：
+  ```bash
+  pkill -9 -f qemu-system-riscv64
+  pkill -9 -x gdb
+  pkill -9 -f riscv64-unknown-elf-gdb
+  ```
+  杀掉 `riscv64-unknown-elf-gdb` 后，其父进程 `make gdb` 会自动退出（实测 make 打印 `Killed` 后结束），无需单独杀 make。用 `ps -ef | grep -E 'gdb|qemu'` 确认没有残留后，重新从终端 A 启动。
+- 说明：相比 `kill -INT $(pgrep -f 'gdb --args')`，`pkill -INT -x gdb` 更稳——`-x` 按进程名精确匹配，不会因 `$()` 替换或命令行自匹配出意外，且天然只命中 host GDB（guest GDB 进程名不同）。
+
+---
+
+
+## 七、实验总结与收获
 
 ### 对操作系统的理解
 
@@ -2027,4 +2586,3 @@ make grade
 
 
 ---
-
