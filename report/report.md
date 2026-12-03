@@ -1486,6 +1486,186 @@ make -B -k obj/kern/process/proc.o obj/kern/mm/vmm.o obj/kern/mm/pmm.o
 
 ---
 
+### 功能模块四：进程退出与进程控制
+
+**负责人：** 2410439-吴佳璐
+
+#### 模块功能描述
+
+**需要实现/修改的函数：**
+
+```c
+// code/kern/process/proc.c
+int do_exit(int error_code);
+int do_yield(void);
+int do_kill(int pid);
+```
+
+**实现位置：**
+
+| 函数         | 文件与标记                                                  |
+| ------------ | ----------------------------------------------------------- |
+| `do_exit()`  | `code/kern/process/proc.c` 的 `//lab5 function4 2410439` 处 |
+| `do_yield()` | `code/kern/process/proc.c` 的 `//lab5 function4 2410439` 处 |
+| `do_kill()`  | `code/kern/process/proc.c` 的 `//lab5 function4 2410439` 处 |
+
+**功能说明：**
+
+本模块把用户态 `exit`、`yield`、`kill` 三类系统调用落到进程状态机、调度器与地址空间回收上，形成“结束、让出、终止”这条进程控制线，并与功能模块二的 `do_wait()` 共同构成进程生命周期的闭环。
+
+`do_exit()` 负责当前进程的退出与资源回收：先拒绝 `idleproc` 与 `initproc` 退出；随后切回 `boot_pgdir_pa`、刷新 TLB、更新 `current->pgdir` 并清空 `current->mm`，再根据 `mm_count_dec()` 的结果决定是否依次执行 `exit_mmap()`、`put_pgdir()`、`mm_destroy()`，共享地址空间（`CLONE_VM`）只解除本进程的引用；接着在关中断临界区内写入 `exit_code`、置 `PROC_ZOMBIE`、按 `WT_CHILD` 唤醒父进程、把 `current->cptr` 起的子进程逐个改挂到 `initproc`（被转交的子进程已是僵尸时唤醒正在等待的 `initproc`），最后在同一临界区内调用 `schedule()`。函数不应返回，返回即 `panic()`；PCB 与内核栈不在这里回收，留给 `do_wait()`。
+
+`do_yield()` 只把 `current->need_resched` 置 1 并返回 0，真正的进程切换由 `trap()` 的用户态返回路径或显式调用者完成；它不修改进程状态，也不触碰 `wait_state`。
+
+`do_kill()` 在同一个中断保护区内完成“查找—判标志—置位—按需唤醒”：`find_proc()` 失败（包括 `pid <= 0` 与超出 `MAX_PID`）返回 `-E_INVAL`，目标已置 `PF_EXITING` 返回 `-E_KILLED`，否则置位 `PF_EXITING`，仅当目标处于 `PROC_SLEEPING` 且 `wait_state` 含 `WT_INTERRUPTED` 时才 `wakeup_proc()`。目标进程随后在被唤醒的 `do_wait()` 或 `trap()` 返回路径中检查 `PF_EXITING`，调用 `do_exit(-E_KILLED)` 完成退出。
+
+**主要要求（spec）：**
+
+1. **退出顺序。** `do_exit()` 必须在发布僵尸态之前完成 mm 的解除与释放，避免父进程通过 `do_wait()` 回收 PCB 后，退出方仍在已释放的内核栈上执行；该顺序同时保证 `exit_mmap()` 的 `mm_count == 0` 断言成立。
+2. **页表切换与引用计数。** 释放用户地址空间前先 `lsatp(boot_pgdir_pa)`、`flush_tlb()` 并更新 `current->pgdir`，与 `do_execve()` 销毁旧地址空间的约定一致；共享 mm 只减引用，不能由单个退出者销毁。
+3. **状态发布与孤儿收养。** 在同一临界区内完成 `exit_code` 写入、`PROC_ZOMBIE` 设置、父进程唤醒与子进程改挂到 `initproc`，维护 `parent`、`cptr`、`optr`、`yptr` 指针；对已僵尸的转交子进程唤醒处于 `WT_CHILD` 等待的 `initproc`。
+4. **不再返回。** `do_exit()` 在关中断状态下调用 `schedule()`，返回即 `panic()`；不得调用 `unhash_proc()`、`remove_links()`、`put_kstack()`、`kfree()` 回收自身对象，也不直接修改 `nr_process`。
+5. **让出语义。** `do_yield()` 只置 `need_resched` 并返回 0，不直接调度、不改状态、不清等待状态，与 `trap()` 的调度时机保持一致。
+6. **终止语义。** `do_kill()` 的返回值固定为 `-E_INVAL`（目标不存在）、`-E_KILLED`（目标已在退出中）、0（成功置位）；退出意图只通过 `PF_EXITING` 表达，不代替目标进入僵尸态，不写目标的 `exit_code`；唤醒条件必须与目标 `wait_state` 匹配，避免对 RUNNABLE 目标重复唤醒告警、对 ZOMBIE 目标触发 `wakeup_proc()` 断言。
+7. **一致性验证。** 与 `do_wait()` 的僵尸回收、`WT_CHILD` 睡眠唤醒、`mm_count` 释放责任保持一致；验证区分静态检查、目标文件编译、完整链接与 QEMU 运行，未实际执行的项目如实说明。
+
+#### 最终提示词
+
+````markdown
+# 功能模块四：进程退出与进程控制提示词
+
+[PROMPT]
+
+**任务：**
+
+在当前 RISC-V ucore Lab5 工程的 `code/kern/process/proc.c` 中，于 `//lab5 function4 YOUR CODE` 标记处实现 `do_exit()`、`do_yield()`、`do_kill()` 三个内核处理入口，把用户态 `exit`、`yield`、`kill` 三个系统调用落到进程状态机、调度器和地址空间回收上，形成“结束、让出、终止”这条进程控制线。
+
+**操作要求：**
+
+必须修改实际文件，不能只给出示例代码。先核对工程现有定义，仅在 `lab5 function4` 对应区域实现本模块，将该标记替换为 `//lab5 function4 2410439`，保留 `function4` 说明。允许在本文件补充本模块所需的头文件、前置声明和 `static` 辅助函数，不重复定义已有接口。
+
+`do_wait()`、`init_main()`、`user_main()`、`kernel_execve()`、`do_execve()`、`load_icode()` 属于模块二且已实现，`do_fork()`、`copy_mm()`、`dup_mmap()`、`copy_range()` 属于模块三，均只读复用，不在本任务中重写或覆盖。不修改 `kern/trap/trap.c`、`kern/syscall/syscall.c`、`kern/schedule/sched.c`、`Makefile` 与既有公共接口签名，不通过空函数绕过依赖，不把 `sys_exit()`、`sys_yield()`、`sys_kill()` 的包装逻辑搬进本模块。
+
+`set_links()`、`remove_links()`、`hash_proc()`、`unhash_proc()`、`get_pid()`、`find_proc()` 等是 `proc.c` 已有内部接口，`nr_process` 由它们统一维护，不得在本模块重复增减。`do_exit()` 不得自行调用 `unhash_proc()`、`remove_links()`、`put_kstack()`、`kfree()` 回收自身 PCB 与内核栈，这些对象的最终回收责任在模块二的 `do_wait()` 中。
+
+**输出要求：**
+
+说明三个函数的实现位置、状态转换顺序、资源回收责任划分、临界区范围，以及 `do_kill()` 的返回值判定依据。区分静态检查、目标文件编译、完整链接和运行验证；未实际执行的测试不能写成通过。
+
+[RELY]
+
+## 1. 当前框架与已实现接口
+
+- `//lab5 function4 YOUR CODE` 位于 `do_fork()` 之后、`KERNEL_EXECVE` 系列宏之前，是本模块唯一实现位置。
+- `struct proc_struct` 提供 `state`、`pid`、`runs`、`kstack`、`need_resched`、`parent`、`mm`、`context`、`tf`、`pgdir`、`flags`、`name`、`list_link`、`hash_link`、`exit_code`、`wait_state`、`cptr/yptr/optr`。
+- 进程状态为 `PROC_UNINIT`、`PROC_SLEEPING`、`PROC_RUNNABLE`、`PROC_ZOMBIE`；退出标志为 `PF_EXITING`；等待位为 `WT_CHILD`（即 `WT_INTERRUPTED | 1`）。
+- `idleproc`、`initproc`、`current` 已由 `proc_init()` 建立；`idleproc->mm == NULL`，`initproc` 是收养孤儿的特殊进程。
+- `set_links()` 与 `remove_links()` 同步维护 `proc_list`、`parent->cptr`、兄弟指针和 `nr_process`；`hash_proc()` / `unhash_proc()` 维护 PID 散列表。
+- `find_proc(pid)` 仅在 `0 < pid < MAX_PID` 时查找，否则返回 `NULL`。
+- `wakeup_proc()` 断言目标不是 `PROC_ZOMBIE`；目标非 `PROC_RUNNABLE` 时置为可运行并清零 `wait_state`，已可运行时只打印告警。
+- `schedule()` 先清除 `current->need_resched`，再从 `current->list_link` 起查找可运行进程，找不到时退回 `idleproc`；`proc_run()` 切换 `satp` 并 `flush_tlb()`。
+- `exit_mmap()` 断言 `mm_count(mm) == 0`，只回收用户映射与中间页表；`put_pgdir()` 回收根页表；`mm_destroy()` 回收 mm 与 VMA 元数据。
+- `do_execve()` 在销毁旧地址空间前执行 `lsatp(boot_pgdir_pa)`、`flush_tlb()` 并更新 `current->pgdir`，退出路径须保持同样的页表切换约定。
+- `trap()` 在用户态返回前检查：`PF_EXITING` 时调用 `do_exit(-E_KILLED)`，`need_resched` 时调用 `schedule()`；因此 `do_yield()` 与 `do_kill()` 不自行切换进程。
+- `kernel_thread_entry` 在线程函数返回后调用 `do_exit(返回值)`，`do_exit()` 必须支持 `mm == NULL` 的内核线程。
+- `do_wait()` 在 `WT_CHILD` 下睡眠并重新扫描，发现 `PF_EXITING` 时调用 `do_exit(-E_KILLED)`；回收僵尸时读取 `exit_code`，再 `unhash_proc()`、`remove_links()`、`put_kstack()`、`kfree()`。
+
+## 2. 模块二的回收契约
+
+- 退出方负责：解除 mm 引用、按引用计数释放地址空间、写入 `exit_code`、进入 `PROC_ZOMBIE`、把孤儿交给 `initproc`、唤醒等待子进程的父进程。
+- 等待方负责：从散列表与进程链表摘除僵尸、回收内核栈与 PCB。
+- 双方共同依赖 `WT_CHILD` 作为等待标记；`wakeup_proc()` 已负责清除等待状态，不要手写状态清除。
+- `init_main()` 在全部用户进程结束后断言 `initproc->cptr == NULL`、`nr_process == 2`、内核分配量回到基线、空闲页差值与 SLOB 持有页增量一致，并输出 `init check memory pass.`。
+
+## 3. 用户程序与评分要求
+
+- `exit.c`：子进程 `exit(magic)` 后父进程 `waitpid` 成功且退出码正确，再次 `waitpid` 失败。
+- `spin.c`：`kill(pid)` 返回 0，随后 `waitpid(pid, NULL)` 返回 0。
+- `yield.c`：多次 `yield()` 后仍能继续执行。
+- `forktest.c`：大量子进程退出与等待交错，无僵尸残留与页面泄漏。
+- `waitkill.c`：被 `kill()` 的睡眠进程能被唤醒并沿 `PF_EXITING` 路径退出。
+- `tools/test_lab5.c` 的 `test_lab5_process_control()` 断言 `do_yield() == 0 && current->need_resched`、`do_kill(-1) == -E_INVAL`、`do_wait(-1, NULL) == -E_BAD_PROC`。
+
+[GUARANTEE]
+
+```c
+int do_exit(int error_code);
+int do_yield(void);
+int do_kill(int pid);
+```
+
+交付代码应保证：
+
+- `do_exit()` 完成 mm 回收、僵尸发布、孤儿收养与等待者唤醒，然后调度离开且不再返回；`idleproc`、`initproc` 不允许退出。
+- `do_yield()` 只发布重新调度请求并返回 0，不改变进程状态、不直接切换、不清除等待状态。
+- `do_kill()` 对不存在的 PID 返回 `-E_INVAL`，对已在退出中的目标返回 `-E_KILLED`，成功置位并唤醒时返回 0。
+- 三者的状态修改与唤醒动作在同一临界区内完成；不重复维护 `nr_process`，不释放 `do_wait()` 应回收的对象。
+
+[SPECIFICATION]
+
+## 1. do_exit
+
+**Case 1：非法退出者。** `current == idleproc` 或 `current == initproc` 时 `panic()`，不允许进入僵尸态。
+
+**Case 2：持有用户地址空间。** 先切回 `boot_pgdir_pa` 并 `flush_tlb()`、更新 `current->pgdir`、清空 `current->mm`；`mm_count_dec()` 归零时依次 `exit_mmap()`、`put_pgdir()`、`mm_destroy()`，非零时只解除引用。
+
+**Case 3：内核线程退出。** `current->mm == NULL` 时跳过地址空间处理。
+
+**Case 4：父进程与子进程。** 在中断保护下写 `exit_code`、置 `PROC_ZOMBIE`；`parent->wait_state == WT_CHILD` 时唤醒父进程；把 `current->cptr` 起的子进程改挂到 `initproc`，维护 `parent`、`cptr/optr/yptr`；被转交子进程已是僵尸且 `initproc` 在 `WT_CHILD` 等待时唤醒 `initproc`。
+
+**Case 5：调度离开。** 在关中断状态下 `schedule()`，返回则 `panic()`；不回收自身内核栈与 PCB，不摘除自身散列与链表节点。
+
+**Requirements：** 资源释放先于僵尸发布；释放前已离开旧页表；不重复增减 `nr_process`；不把 `PF_EXITING` 当成僵尸态；`exit_code` 写入先于父进程唤醒；不修改 `trap()`、`do_wait()`、`do_fork()` 或调度器。
+
+## 2. do_yield
+
+只置 `current->need_resched` 并返回 0；不直接切换、不改状态、不调用 `wakeup_proc()`、不清零其他进程的 `need_resched`。
+
+## 3. do_kill
+
+**Case 1：PID 非法或目标不存在。** 返回 `-E_INVAL`。
+
+**Case 2：目标已在退出中。** `flags & PF_EXITING` 已置位时返回 `-E_KILLED`，不重复唤醒。
+
+**Case 3：目标正常。** 中断保护下置位 `PF_EXITING`；仅当目标为 `PROC_SLEEPING` 且 `wait_state` 含 `WT_INTERRUPTED` 时 `wakeup_proc()`；对 `PROC_RUNNABLE` 不重复唤醒，对 `PROC_ZOMBIE` 不调用 `wakeup_proc()`。成功返回 0。
+
+**Case 4：目标是自身。** 允许置位并返回 0，由 `trap()` 返回路径调用 `do_exit(-E_KILLED)`。
+
+**Requirements：** 查找、判标志、置位、唤醒在同一临界区内完成；退出意图只通过 `PF_EXITING` 表达；不写目标 `exit_code`；不唤醒与 `wait_state` 不符的进程。
+
+## 4. 与调度器、等待路径的一致性
+
+- `do_exit()` 发布 `PROC_ZOMBIE` 后不得再被调度执行。
+- `do_kill()` 唤醒的睡眠进程若在 `do_wait()` 中，由 `do_wait()` 检查 `PF_EXITING` 并调用 `do_exit(-E_KILLED)`。
+- `do_yield()` 只影响 `need_resched`，与 `trap()` 的调度时机一致。
+- `local_intr_save()` 必须与 `local_intr_restore()` 配对，临界区内不得睡眠或长阻塞。
+
+## 5. 验证要求
+
+- 静态检查标记位置、函数签名、返回路径、临界区配对与重复定义。
+- 至少完成本文件所在目标编译，并说明是否完成完整链接。
+- 运行验证 `test_lab5_process_control` 的断言及 `grade.sh` 中 `exit`、`spin`、`yield`、`forktest` 的实际输出；未运行则说明原因。
+- 结合 `init check memory pass.` 说明 mm 侧资源已释放，PCB 与内核栈由 `do_wait()` 回收。
+````
+
+#### 实现迭代过程
+
+##### 第一次迭代
+
+**遇到的问题：**
+
+模块一至三完成后，完整链接只差 `do_exit`、`do_yield`、`do_kill` 三个符号，但三者的实现顺序会直接影响 `do_wait()` 的回收安全性。若按“先置僵尸、再释放 mm、最后调度”的顺序，父进程可能在中断窗口内被唤醒并回收 PCB，而退出方仍在内核栈上执行。另外，`wakeup_proc()` 对 `PROC_ZOMBIE` 有断言、对 `PROC_RUNNABLE` 只会告警，`do_kill()` 的唤醒条件不能无条件触发。
+
+**问题解决策略：**
+
+把 `do_exit()` 拆成两段：先在仍可运行的状态下离开旧页表并释放 mm，再在同一临界区内发布退出状态、收养孤儿、唤醒等待者并直接 `schedule()`。`do_kill()` 把查找、判标志、置位、唤醒全部放进一个 `local_intr_save()` 区域，并把唤醒条件限制为 `PROC_SLEEPING && (wait_state & WT_INTERRUPTED)`，同时跳过 `current` 自身。
+
+**本轮验证结果：**
+
+WSL 下 `make -j4` 完整编译链接通过，`proc.c` 无新增警告；在临时工程副本中用 `tools/inject.py` 注入测试后，`[Test Process Create] PASS`、`[Test Syscall] PASS`、`[Test Process Control] PASS`；在 QEMU 中实跑 `spin`、`exit`、`yield`、`forktest`，分别得到 `kill returns 0 / wait returns 0`、`exit pass.`、`yield pass.`、`forktest pass.`，并且四个用例都输出 `all user-mode processes have quit.` 与 `init check memory pass.`，说明退出路径的 mm 回收、僵尸回收与进程数检查均闭合。测试脚本最初因 WSL 非登录 shell 的 PATH 不含 QEMU 与 RISC-V 工具链而无法启动，显式补充 PATH 后重现上述结果，该问题属于测试环境而非实现缺陷。
+
+---
+
 ### 扩展练习 Challenge 1：Copy-on-Write（COW）
 
 **负责人：** 2410826-马伊汀
@@ -1939,7 +2119,48 @@ grep -nE 'undefined reference|do_exit|do_yield|do_kill' /tmp/lab5-link.log
 
 ---
 
-### 5.5 Challenge 1：COW 功能验证
+### 5.5 模块四：进程退出与进程控制运行验证
+
+**负责人：** 2410439-吴佳璐
+
+**测试目的：** 检查 `do_exit()`、`do_yield()`、`do_kill()` 在真实运行中的退出、让出与终止行为，核对僵尸回收、`mm` 释放、`PF_EXITING` 唤醒路径以及 `init_main()` 的内存检查是否闭合。
+
+**执行方法：** 在 WSL 中编译完整内核，再用注入脚本构建带单元测试的临时工程副本，最后在 QEMU 中运行注入测试与 `spin`、`exit`、`yield`、`forktest` 用户程序：
+
+```bash
+cd /mnt/d/OS_CS/OS_lab/lab5/OS_lab/code
+make -j4
+
+rm -rf /tmp/lab5test && cp -r . /tmp/lab5test && cd /tmp/lab5test
+python3 tools/inject.py /tmp/lab5test
+make -j4
+
+timeout 30 qemu-system-riscv64 -machine virt -nographic -bios default \
+  -device loader,file=bin/ucore.img,addr=0x80200000 \
+  -serial file:/tmp/qemu.out -monitor null -no-reboot
+
+make build-spin
+make build-exit
+make build-yield
+make build-forktest
+```
+
+**实际结果：**
+
+| 检查项                 | 结果 | 说明                                                                                                 |
+| ---------------------- | ---- | ---------------------------------------------------------------------------------------------------- |
+| 完整编译链接           | 通过 | `make -j4` 生成 `bin/kernel` 与 `bin/ucore.img`，`proc.c` 无新增警告                                 |
+| 注入单元测试           | 通过 | `[Test Process Create] PASS`、`[Test Syscall] PASS`、`[Test Process Control] PASS`                   |
+| `spin`（kill 路径）    | 通过 | `kill returns 0`、`wait returns 0`、`spin may pass.`，随后输出 `init check memory pass.`             |
+| `exit`（退出码与回收） | 通过 | 子进程 `exit(magic)` 后父进程 `waitpid` 成功，输出 `exit pass.` 与 `init check memory pass.`         |
+| `yield`（让出）        | 通过 | 多次 `yield()` 后继续执行，输出 `yield pass.`                                                        |
+| `forktest`（批量退出） | 通过 | `forktest pass.`，无僵尸残留，输出 `all user-mode processes have quit.` 与 `init check memory pass.` |
+
+**结果说明：** 初始化阶段的三项单元测试确认 `do_yield()` 置位 `need_resched`、`do_kill(-1)` 返回 `-E_INVAL`；`spin` 验证运行中的子进程被 `kill` 后能沿 `PF_EXITING` 路径退出并被父进程回收；`exit` 验证 `exit_code` 经僵尸态正确传递；`forktest` 验证大量退出与等待交错下 `nr_process` 与页面回收无泄漏。所有用例最终都通过 `init_main()` 的 `init check memory pass.` 检查，说明 mm 侧资源已释放，PCB 与内核栈由 `do_wait()` 回收。
+
+---
+
+### 5.6 Challenge 1：COW 功能验证
 
 **负责人：** 2410826-马伊汀
 
@@ -1978,7 +2199,7 @@ cowtest pass.
 init check memory pass.
 ```
 
-**结果说明：** 从运行结果看，`cowtest` 的 5 个场景连续 3 次全部通过，代码段写保护的子进程退出码为 `-9`，说明非法写被内核以 `-E_KILLED` 终止，而不是自行 `exit(1)`；所有子进程回收后出现 `init check memory pass.`，说明共享页引用计数在退出路径上闭合；基础 lab5 回归与最终评分见 5.6；缺陷版本在 `COW_SIMULATE_DIRTYCOW` 下复现了父子共享页被写穿的后果，默认构建保持正确行为。
+**结果说明：** 从运行结果看，`cowtest` 的 5 个场景连续 3 次全部通过，代码段写保护的子进程退出码为 `-9`，说明非法写被内核以 `-E_KILLED` 终止，而不是自行 `exit(1)`；所有子进程回收后出现 `init check memory pass.`，说明共享页引用计数在退出路径上闭合；基础 lab5 回归与最终评分见 5.7；缺陷版本在 `COW_SIMULATE_DIRTYCOW` 下复现了父子共享页被写穿的后果，默认构建保持正确行为。
 
 截图中间出现的 trapframe 是子进程写代码页触发 store page fault 时 `exception_handler()` 打印的现场，属于预期行为；随后子进程以 `-9` 终止，父进程继续完成剩余测试。
 
@@ -1986,7 +2207,7 @@ init check memory pass.
 
 ![Challenge 1 COW 功能测试：5 个场景全部通过，代码段写保护子进程退出码 -9，cowtest pass 和 init check memory pass](images/challenge1-cowtest.png)
 
-### 5.6 集成测试与总评分
+### 5.7 集成测试与总评分
 
 **负责人：** 2410826-马伊汀
 
