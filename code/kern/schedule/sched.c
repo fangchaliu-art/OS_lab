@@ -85,3 +85,32 @@ void wakeup_proc(struct proc_struct *proc)
 }
 
 //lab4 请补充你在lab4中的代码
+//lab4 function3 2412084
+// schedule - pick the next runnable proc through the current sched_class
+void schedule(void)
+{
+    bool intr_flag;
+    struct proc_struct *next = NULL;
+    local_intr_save(intr_flag);
+    {
+        current->need_resched = 0;
+        if (current->state == PROC_RUNNABLE)
+        {
+            sched_class_enqueue(current);
+        }
+        if ((next = sched_class_pick_next()) != NULL)
+        {
+            sched_class_dequeue(next);
+        }
+        if (next == NULL)
+        {
+            next = idleproc;
+        }
+        next->runs++;
+        if (next != current)
+        {
+            proc_run(next);
+        }
+    }
+    local_intr_restore(intr_flag);
+}

@@ -96,11 +96,99 @@ void print_regs(struct pushregs *gpr)
 extern struct mm_struct *check_mm_struct;
 
 //lab6 function1-2 YOUR CODE update interrupt_handler
+//lab3 function2 2412084
+void interrupt_handler(struct trapframe *tf)
+{
+    /* scause: the highest bit is the interrupt flag, the low bits are the
+     * cause code.  Clear the flag with the width of uintptr_t, not int. */
+    uintptr_t cause = tf->cause & ~((uintptr_t)1 << (sizeof(uintptr_t) * 8 - 1));
+
+    switch (cause)
+    {
+    case IRQ_U_SOFT:
+        cprintf("User software interrupt\n");
+        break;
+    case IRQ_S_SOFT:
+        cprintf("Supervisor software interrupt\n");
+        break;
+    case IRQ_H_SOFT:
+        cprintf("Hypervisor software interrupt\n");
+        break;
+    case IRQ_M_SOFT:
+        cprintf("Machine software interrupt\n");
+        break;
+    case IRQ_U_TIMER:
+        cprintf("User timer interrupt\n");
+        break;
+    case IRQ_S_TIMER:
+        /* Arm the next event on every timer interrupt, not only on the
+         * periodic ticks, otherwise no further interrupt is delivered. */
+        clock_set_next_event();
+        ticks++;
+        //lab6 function1-2 2412084
+        if (current != NULL)
+        {
+            sched_class_proc_tick(current);
+        }
+        if (ticks % TICK_NUM == 0)
+        {
+            print_ticks();
+        }
+        break;
+    case IRQ_H_TIMER:
+        cprintf("Hypervisor timer interrupt\n");
+        break;
+    case IRQ_M_TIMER:
+        cprintf("Machine timer interrupt\n");
+        break;
+    case IRQ_U_EXT:
+        cprintf("User external interrupt\n");
+        break;
+    case IRQ_S_EXT:
+        cprintf("Supervisor external interrupt\n");
+        break;
+    case IRQ_H_EXT:
+        cprintf("Hypervisor external interrupt\n");
+        break;
+    case IRQ_M_EXT:
+        cprintf("Machine external interrupt\n");
+        break;
+    case IRQ_COP:
+        cprintf("Coprocessor interrupt\n");
+        break;
+    case IRQ_HOST:
+        cprintf("Host interrupt\n");
+        break;
+    default:
+        cprintf("Unknown interrupt: cause %d\n", (int)cause);
+        print_trapframe(tf);
+        break;
+    }
+}
 
 void kernel_execve_ret(struct trapframe *tf, uintptr_t kstacktop);
 
 
 //lab5 请补充你在lab5中的代码
+//lab5 function1 2412084
+void exception_handler(struct trapframe *tf)
+{
+    switch (tf->cause)
+    {
+    case CAUSE_USER_ECALL:
+        /* ecall is a 4-byte instruction; return after it so that a copied
+         * trapframe and sret both use the next instruction's address. */
+        tf->epc += 4;
+        syscall();
+        break;
+    default:
+        /* Other exceptions have no handler in this task: report the real
+         * context and stop instead of silently retrying the fault. */
+        print_trapframe(tf);
+        panic("unknown exception");
+        break;
+    }
+}
 
 
 static inline void trap_dispatch(struct trapframe *tf)
