@@ -898,7 +898,14 @@ RR 的基本顺序是“队尾入队、队首选择、选中后出队”。例�
 
 ##### make grade 输出与结果分析
 
-本阶段尚未完成 `make grade` 验证，评分输出待后续补充，不将 QEMU 运行通过等同于评分通过。
+模块三完成、工程可以完整构建后，使用 QEMU 4.1.1 执行评分。当前评分为 **30/60**：
+
+- `RR Scheduler` 与 `Stride Scheduler` 两个注入单元测试均为 `OK`（对应 QEMU 日志中的 `[Test RR Scheduler] PASS` 和 `[Test Stride Scheduler] PASS`），说明 RR 的调度类名称、运行队列初始化和五项接口行为符合测试。
+- `priority` 的行为检查缺少 `all user-mode processes have quit.` 和 `init check memory pass.`，该检查项未通过。
+
+失败原因与 RR 实现无关：评分构建定义 `DEBUG_GRADE` 时，`kern/trap/trap.c` 的 `print_ticks()` 会在第一个 100 tick（约 1 秒）执行 `panic("EOT: kernel seems ok.")` 并结束运行，而 `priority.c` 的 `MAX_TIME = 2000ms`、`gettime_msec()` 由 `ticks * 10` 实现，需要约 200 tick 才能结束，评分日志在测试完成前就被截断。把调度类切换回 `default_sched_class` 复测，同样得到 30/60，说明该现象来自评分骨架的超时机制，不是 RR 或 Stride 的调度逻辑错误。该问题的定位与处理状态见 5.4.5。
+
+因此，本次按原始骨架如实记录为 30/60；RR 的功能验证以两个调度器单元测试、QEMU 运行和 5.3 的五项测试为准，不把 QEMU 运行通过等同于评分通过。
 
 ##### QEMU 运行记录与调度现象
 
