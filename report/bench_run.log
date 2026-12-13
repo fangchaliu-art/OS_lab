@@ -1,0 +1,123 @@
+[bench] ===== workload W1_mixed =====
+[bench] algo=FIFO_scheduler avg_wait_x10=134 avg_turn_x10=190 avg_resp_x10=134 max_wait=26 switches=5
+[bench]   cpu50=[8,4,9,5,2]
+[bench]   job pid=1 arr=0 burst=8 prio=1 start=0 finish=8 wait=0 turn=8
+[bench]   job pid=2 arr=0 burst=4 prio=2 start=8 finish=12 wait=8 turn=12
+[bench]   job pid=3 arr=0 burst=9 prio=3 start=12 finish=21 wait=12 turn=21
+[bench]   job pid=4 arr=0 burst=5 prio=4 start=21 finish=26 wait=21 turn=26
+[bench]   job pid=5 arr=0 burst=2 prio=5 start=26 finish=28 wait=26 turn=28
+[bench]   trace=1111111122223333333334444455
+[bench] algo=SJF_scheduler avg_wait_x10=76 avg_turn_x10=132 avg_resp_x10=76 max_wait=19 switches=5
+[bench]   cpu50=[8,4,9,5,2]
+[bench]   job pid=1 arr=0 burst=8 prio=1 start=11 finish=19 wait=11 turn=19
+[bench]   job pid=2 arr=0 burst=4 prio=2 start=2 finish=6 wait=2 turn=6
+[bench]   job pid=3 arr=0 burst=9 prio=3 start=19 finish=28 wait=19 turn=28
+[bench]   job pid=4 arr=0 burst=5 prio=4 start=6 finish=11 wait=6 turn=11
+[bench]   job pid=5 arr=0 burst=2 prio=5 start=0 finish=2 wait=0 turn=2
+[bench]   trace=5522224444411111111333333333
+[bench] algo=PRIO_scheduler avg_wait_x10=90 avg_turn_x10=146 avg_resp_x10=90 max_wait=20 switches=5
+[bench]   cpu50=[8,4,9,5,2]
+[bench]   job pid=1 arr=0 burst=8 prio=1 start=20 finish=28 wait=20 turn=28
+[bench]   job pid=2 arr=0 burst=4 prio=2 start=16 finish=20 wait=16 turn=20
+[bench]   job pid=3 arr=0 burst=9 prio=3 start=7 finish=16 wait=7 turn=16
+[bench]   job pid=4 arr=0 burst=5 prio=4 start=2 finish=7 wait=2 turn=7
+[bench]   job pid=5 arr=0 burst=2 prio=5 start=0 finish=2 wait=0 turn=2
+[bench]   trace=5544444333333333222211111111
+[bench] algo=RR_scheduler avg_wait_x10=146 avg_turn_x10=202 avg_resp_x10=94 max_wait=19 switches=7
+[bench]   cpu50=[8,4,9,5,2]
+[bench]   job pid=1 arr=0 burst=8 prio=1 start=0 finish=24 wait=16 turn=24
+[bench]   job pid=2 arr=0 burst=4 prio=2 start=5 finish=9 wait=5 turn=9
+[bench]   job pid=3 arr=0 burst=9 prio=3 start=9 finish=28 wait=19 turn=28
+[bench]   job pid=4 arr=0 burst=5 prio=4 start=14 finish=19 wait=14 turn=19
+[bench]   job pid=5 arr=0 burst=2 prio=5 start=19 finish=21 wait=19 turn=21
+[bench]   trace=1111122223333344444551113333
+[bench] algo=stride_scheduler avg_wait_x10=100 avg_turn_x10=156 avg_resp_x10=74 max_wait=20 switches=7
+[bench]   cpu50=[8,4,9,5,2]
+[bench]   job pid=1 arr=0 burst=8 prio=1 start=16 finish=28 wait=20 turn=28
+[bench]   job pid=2 arr=0 burst=4 prio=2 start=12 finish=16 wait=12 turn=16
+[bench]   job pid=3 arr=0 burst=9 prio=3 start=7 finish=25 wait=16 turn=25
+[bench]   job pid=4 arr=0 burst=5 prio=4 start=2 finish=7 wait=2 turn=7
+[bench]   job pid=5 arr=0 burst=2 prio=5 start=0 finish=2 wait=0 turn=2
+[bench]   trace=5544444333332222111113333111
+[bench] ===== workload W2_staggered =====
+[bench] algo=FIFO_scheduler avg_wait_x10=62 avg_turn_x10=108 avg_resp_x10=62 max_wait=11 switches=5
+[bench]   cpu50=[6,3,8,2,4]
+[bench]   job pid=1 arr=0 burst=6 prio=1 start=0 finish=6 wait=0 turn=6
+[bench]   job pid=2 arr=2 burst=3 prio=1 start=6 finish=9 wait=4 turn=7
+[bench]   job pid=3 arr=4 burst=8 prio=1 start=9 finish=17 wait=5 turn=13
+[bench]   job pid=4 arr=6 burst=2 prio=1 start=17 finish=19 wait=11 turn=13
+[bench]   job pid=5 arr=8 burst=4 prio=1 start=19 finish=23 wait=11 turn=15
+[bench]   trace=11111122233333333445555
+[bench] algo=SJF_scheduler avg_wait_x10=40 avg_turn_x10=86 avg_resp_x10=40 max_wait=11 switches=5
+[bench]   cpu50=[6,3,8,2,4]
+[bench]   job pid=1 arr=0 burst=6 prio=1 start=0 finish=6 wait=0 turn=6
+[bench]   job pid=2 arr=2 burst=3 prio=1 start=8 finish=11 wait=6 turn=9
+[bench]   job pid=3 arr=4 burst=8 prio=1 start=15 finish=23 wait=11 turn=19
+[bench]   job pid=4 arr=6 burst=2 prio=1 start=6 finish=8 wait=0 turn=2
+[bench]   job pid=5 arr=8 burst=4 prio=1 start=11 finish=15 wait=3 turn=7
+[bench]   trace=11111144222555533333333
+[bench] algo=PRIO_scheduler avg_wait_x10=62 avg_turn_x10=108 avg_resp_x10=62 max_wait=11 switches=5
+[bench]   cpu50=[6,3,8,2,4]
+[bench]   job pid=1 arr=0 burst=6 prio=1 start=0 finish=6 wait=0 turn=6
+[bench]   job pid=2 arr=2 burst=3 prio=1 start=6 finish=9 wait=4 turn=7
+[bench]   job pid=3 arr=4 burst=8 prio=1 start=9 finish=17 wait=5 turn=13
+[bench]   job pid=4 arr=6 burst=2 prio=1 start=17 finish=19 wait=11 turn=13
+[bench]   job pid=5 arr=8 burst=4 prio=1 start=19 finish=23 wait=11 turn=15
+[bench]   trace=11111122233333333445555
+[bench] algo=RR_scheduler avg_wait_x10=76 avg_turn_x10=122 avg_resp_x10=46 max_wait=11 switches=7
+[bench]   cpu50=[6,3,8,2,4]
+[bench]   job pid=1 arr=0 burst=6 prio=1 start=0 finish=14 wait=8 turn=14
+[bench]   job pid=2 arr=2 burst=3 prio=1 start=5 finish=8 wait=3 turn=6
+[bench]   job pid=3 arr=4 burst=8 prio=1 start=8 finish=23 wait=11 turn=19
+[bench]   job pid=4 arr=6 burst=2 prio=1 start=14 finish=16 wait=8 turn=10
+[bench]   job pid=5 arr=8 burst=4 prio=1 start=16 finish=20 wait=8 turn=12
+[bench]   trace=11111222333331445555333
+[bench] algo=stride_scheduler avg_wait_x10=98 avg_turn_x10=144 avg_resp_x10=50 max_wait=14 switches=7
+[bench]   cpu50=[6,3,8,2,4]
+[bench]   job pid=1 arr=0 burst=6 prio=1 start=0 finish=20 wait=14 turn=20
+[bench]   job pid=2 arr=2 burst=3 prio=1 start=16 finish=19 wait=14 turn=17
+[bench]   job pid=3 arr=4 burst=8 prio=1 start=5 finish=23 wait=11 turn=19
+[bench]   job pid=4 arr=6 burst=2 prio=1 start=14 finish=16 wait=8 turn=10
+[bench]   job pid=5 arr=8 burst=4 prio=1 start=10 finish=14 wait=2 turn=6
+[bench]   trace=11111333335555442221333
+[bench] ===== workload W3_priority =====
+[bench] algo=FIFO_scheduler avg_wait_x10=2000 avg_turn_x10=3000 avg_resp_x10=2000 max_wait=400 switches=5
+[bench]   cpu50=[50,0,0,0,0]
+[bench]   job pid=1 arr=0 burst=100 prio=1 start=0 finish=100 wait=0 turn=100
+[bench]   job pid=2 arr=0 burst=100 prio=2 start=100 finish=200 wait=100 turn=200
+[bench]   job pid=3 arr=0 burst=100 prio=3 start=200 finish=300 wait=200 turn=300
+[bench]   job pid=4 arr=0 burst=100 prio=4 start=300 finish=400 wait=300 turn=400
+[bench]   job pid=5 arr=0 burst=100 prio=5 start=400 finish=500 wait=400 turn=500
+[bench]   trace=111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111122222222222222222222
+[bench] algo=SJF_scheduler avg_wait_x10=2000 avg_turn_x10=3000 avg_resp_x10=2000 max_wait=400 switches=5
+[bench]   cpu50=[50,0,0,0,0]
+[bench]   job pid=1 arr=0 burst=100 prio=1 start=0 finish=100 wait=0 turn=100
+[bench]   job pid=2 arr=0 burst=100 prio=2 start=100 finish=200 wait=100 turn=200
+[bench]   job pid=3 arr=0 burst=100 prio=3 start=200 finish=300 wait=200 turn=300
+[bench]   job pid=4 arr=0 burst=100 prio=4 start=300 finish=400 wait=300 turn=400
+[bench]   job pid=5 arr=0 burst=100 prio=5 start=400 finish=500 wait=400 turn=500
+[bench]   trace=111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111122222222222222222222
+[bench] algo=PRIO_scheduler avg_wait_x10=2000 avg_turn_x10=3000 avg_resp_x10=2000 max_wait=400 switches=5
+[bench]   cpu50=[0,0,0,0,50]
+[bench]   job pid=1 arr=0 burst=100 prio=1 start=400 finish=500 wait=400 turn=500
+[bench]   job pid=2 arr=0 burst=100 prio=2 start=300 finish=400 wait=300 turn=400
+[bench]   job pid=3 arr=0 burst=100 prio=3 start=200 finish=300 wait=200 turn=300
+[bench]   job pid=4 arr=0 burst=100 prio=4 start=100 finish=200 wait=100 turn=200
+[bench]   job pid=5 arr=0 burst=100 prio=5 start=0 finish=100 wait=0 turn=100
+[bench]   trace=555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555544444444444444444444
+[bench] algo=RR_scheduler avg_wait_x10=3900 avg_turn_x10=4900 avg_resp_x10=100 max_wait=400 switches=100
+[bench]   cpu50=[10,10,10,10,10]
+[bench]   job pid=1 arr=0 burst=100 prio=1 start=0 finish=480 wait=380 turn=480
+[bench]   job pid=2 arr=0 burst=100 prio=2 start=5 finish=485 wait=385 turn=485
+[bench]   job pid=3 arr=0 burst=100 prio=3 start=10 finish=490 wait=390 turn=490
+[bench]   job pid=4 arr=0 burst=100 prio=4 start=15 finish=495 wait=395 turn=495
+[bench]   job pid=5 arr=0 burst=100 prio=5 start=20 finish=500 wait=400 turn=500
+[bench]   trace=111112222233333444445555511111222223333344444555551111122222333334444455555111112222233333444445555511111222223333344444
+[bench] algo=stride_scheduler avg_wait_x10=3000 avg_turn_x10=4000 avg_resp_x10=100 max_wait=400 switches=87
+[bench]   cpu50=[5,5,10,15,15]
+[bench]   job pid=1 arr=0 burst=100 prio=1 start=20 finish=500 wait=400 turn=500
+[bench]   job pid=2 arr=0 burst=100 prio=2 start=15 finish=450 wait=350 turn=450
+[bench]   job pid=3 arr=0 burst=100 prio=3 start=10 finish=400 wait=300 turn=400
+[bench]   job pid=4 arr=0 burst=100 prio=4 start=5 finish=350 wait=250 turn=350
+[bench]   job pid=5 arr=0 burst=100 prio=5 start=0 finish=300 wait=200 turn=300
+[bench]   trace=555554444433333222221111155555444443333355555444442222255555333334444455555444445555533333222221111155555444443333355555

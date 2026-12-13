@@ -13,4 +13,8 @@ int sys_gettime(void);
 /* For lab6 only */
 void sys_lab6_set_priority(uint64_t priority);
 
+// ==================== 吴佳璐新增：设置预计执行长度的用户态声明 ====================
+void sys_lab6_set_burst(uint64_t burst);
+// ==================== 吴佳璐新增结束 ====================
+
 #endif /* !__USER_LIBS_SYSCALL_H__ */

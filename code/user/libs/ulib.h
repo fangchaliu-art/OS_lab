@@ -34,5 +34,9 @@ void print_pgdir(void);
 unsigned int gettime_msec(void);
 void lab6_setpriority(uint32_t priority);
 
+// ==================== 吴佳璐新增：设置 SJF 预计执行长度 ====================
+void lab6_setburst(uint32_t burst);
+// ==================== 吴佳璐新增结束 ====================
+
 #endif /* !__USER_LIBS_ULIB_H__ */
 

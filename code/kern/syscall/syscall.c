@@ -19,6 +19,9 @@ static int sys_kill(uint64_t arg[]);
 static int sys_getpid(uint64_t arg[]);
 static int sys_putc(uint64_t arg[]);
 static int sys_pgdir(uint64_t arg[]);
+// ==================== 吴佳璐新增：作业长度系统调用声明 ====================
+static int sys_lab6_set_burst(uint64_t arg[]);
+// ==================== 吴佳璐新增结束 ====================
 
 
 static int sys_gettime(uint64_t arg[]){
@@ -29,6 +32,14 @@ static int sys_lab6_set_priority(uint64_t arg[]){
     lab6_set_priority(priority);
     return 0;
 }
+
+// ==================== 吴佳璐新增：处理设置预计执行长度的系统调用 ====================
+// arg[0] 是用户态传入的 burst 值，直接交给进程管理模块保存。
+static int sys_lab6_set_burst(uint64_t arg[]){
+    lab6_set_burst((uint32_t)arg[0]);
+    return 0;
+}
+// ==================== 吴佳璐新增结束 ====================
 static int (*syscalls[])(uint64_t arg[]) = {
     [SYS_exit]              sys_exit,
     [SYS_fork]              sys_fork,
@@ -40,6 +51,9 @@ static int (*syscalls[])(uint64_t arg[]) = {
     [SYS_putc]              sys_putc,
     [SYS_pgdir]             sys_pgdir,
     [SYS_gettime]           sys_gettime,
+    // ==================== 吴佳璐新增：作业长度系统调用表项 ====================
+    [SYS_lab6_set_burst]    sys_lab6_set_burst,
+    // ==================== 吴佳璐新增结束 ====================
     [SYS_lab6_set_priority]  sys_lab6_set_priority,
 };
 

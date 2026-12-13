@@ -5,6 +5,9 @@
 #include <stdio.h>
 #include <assert.h>
 #include <default_sched.h>
+// ==================== 吴佳璐新增：调度对比测试头文件 ====================
+#include <sched_bench.h>
+// ==================== 吴佳璐新增结束 ====================
 
 // the list of timer
 static list_entry_t timer_list;
@@ -60,6 +63,12 @@ void sched_init(void)
     sched_class->init(rq);
 
     cprintf("sched class: %s\n", sched_class->name);
+
+    // ==================== 吴佳璐新增：可选的调度对比测试入口 ====================
+#ifdef LAB6_SCHED_BENCH
+    sched_bench_run();
+#endif
+    // ==================== 吴佳璐新增结束 ====================
 }
 
 void wakeup_proc(struct proc_struct *proc)

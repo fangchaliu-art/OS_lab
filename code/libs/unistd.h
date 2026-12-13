@@ -21,6 +21,9 @@
 #define SYS_putc 30
 #define SYS_pgdir 31
 /*only for lab6*/
+// ==================== 吴佳璐新增：设置预计执行长度的系统调用号 ====================
+#define SYS_lab6_set_burst 254
+// ==================== 吴佳璐新增结束 ====================
 #define SYS_lab6_set_priority 255
 
 /* SYS_fork flags */

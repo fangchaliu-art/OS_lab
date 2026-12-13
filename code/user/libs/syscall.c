@@ -70,3 +70,11 @@ sys_lab6_set_priority(uint64_t priority)
 {
     (void)syscall(SYS_lab6_set_priority, priority, 0, 0, 0, 0);
 }
+
+// ==================== 吴佳璐新增：设置预计执行长度的用户态封装 ====================
+void
+sys_lab6_set_burst(uint64_t burst)
+{
+    (void)syscall(SYS_lab6_set_burst, burst, 0, 0, 0, 0);
+}
+// ==================== 吴佳璐新增结束 ====================

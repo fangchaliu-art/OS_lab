@@ -56,3 +56,11 @@ lab6_setpriority(uint32_t priority)
 {
     sys_lab6_set_priority(priority);
 }
+
+// ==================== 吴佳璐新增：设置 SJF 预计执行长度 ====================
+void
+lab6_setburst(uint32_t burst)
+{
+    sys_lab6_set_burst(burst);
+}
+// ==================== 吴佳璐新增结束 ====================

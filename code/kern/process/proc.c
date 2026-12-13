@@ -224,6 +224,9 @@ alloc_proc(void)
         skew_heap_init(&(proc->lab6_run_pool));
         proc->lab6_stride = 0;
         proc->lab6_priority = 1;
+        // ==================== 吴佳璐新增：初始化 SJF 预计执行长度 ====================
+        proc->lab6_burst = 0;
+        // ==================== 吴佳璐新增结束 ====================
     }
     return proc;
 }
@@ -1199,6 +1202,15 @@ void lab6_set_priority(uint32_t priority)
     else
         current->lab6_priority = priority;
 }
+
+// ==================== 吴佳璐新增：设置当前进程的预计执行长度 ====================
+// lab6_burst 仅供 SJF 调度使用；0 表示进程未声明预计执行长度。
+// 这里直接保存传入值，不打印、不修改优先级、stride 或时间片。
+void lab6_set_burst(uint32_t burst)
+{
+    current->lab6_burst = burst;
+}
+// ==================== 吴佳璐新增结束 ====================
 
 //lab5 function2 2412084
 // user_main - kernel thread that loads and enters the first user program

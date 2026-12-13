@@ -65,6 +65,9 @@ struct proc_struct
     skew_heap_entry_t lab6_run_pool;        // For lab6 only: the entry in the run pool
     uint32_t lab6_stride;                   // For lab6 only: the current stride of the process
     uint32_t lab6_priority;                 // For lab6 only: the priority of process, set by lab6_set_priority(uint32_t)
+    // ==================== 吴佳璐新增：SJF 预计执行长度 ====================
+    uint32_t lab6_burst;                    // Challenge1：预计执行长度，0 表示未声明
+    // ==================== 吴佳璐新增结束 ====================
 };
 
 #define PF_EXITING 0x00000001 // getting shutdown
@@ -87,6 +90,11 @@ void cpu_idle(void) __attribute__((noreturn));
 
 // For lab6, set the process's priority (bigger value will get more CPU time)
 void lab6_set_priority(uint32_t priority);
+
+// ==================== 吴佳璐新增：设置 SJF 预计执行长度 ====================
+// 设置 SJF 使用的预计执行长度，0 表示未声明
+void lab6_set_burst(uint32_t burst);
+// ==================== 吴佳璐新增结束 ====================
 
 struct proc_struct *find_proc(int pid);
 int do_fork(uint32_t clone_flags, uintptr_t stack, struct trapframe *tf);
